@@ -15,7 +15,7 @@ import socket
 import threading
 
 # Hardcoded upstream proxy host/port only (credentials are forwarded from client)
-UPSTREAM_PROXY_HOST = "21.0.0.169"
+UPSTREAM_PROXY_HOST = "21.0.0.99"
 UPSTREAM_PROXY_PORT = 15004
 
 
@@ -160,15 +160,27 @@ def handle_http(client_socket, method, url, headers, body, auth_header):
 def handle_client(client_socket, client_addr):
     """Handle a client connection."""
     print(f"Connection from {client_addr}")
+    import sys
+    sys.stdout.flush()
 
     try:
-        # Read request
+        # Read request with timeout
+        client_socket.settimeout(30)
         request_data = b""
         while b"\r\n\r\n" not in request_data:
-            chunk = client_socket.recv(4096)
-            if not chunk:
+            try:
+                chunk = client_socket.recv(4096)
+                print(f"  <- Received {len(chunk)} bytes from client")
+                sys.stdout.flush()
+                if not chunk:
+                    print("  <- Client closed connection")
+                    sys.stdout.flush()
+                    return
+                request_data += chunk
+            except socket.timeout:
+                print("  <- Client read timeout")
+                sys.stdout.flush()
                 return
-            request_data += chunk
 
         # Parse headers
         header_end = request_data.index(b"\r\n\r\n")
