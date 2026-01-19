@@ -1,62 +1,22 @@
 #!/usr/bin/env python3
 """
 A simple HTTP proxy that requires Basic authentication.
-Returns 407 Proxy Authentication Required when credentials are missing or invalid.
+Returns 407 Proxy Authentication Required when credentials are missing.
+Forwards the provided credentials to the upstream proxy.
 
-Usage: python3 test_proxy.py [port] [expected_username] [expected_password]
+Usage: python3 test_proxy.py [port]
 - port: Port to listen on (default: 8888)
-- expected_username: Username to validate against (optional)
-- expected_password: Password to validate against (optional)
 
-If no username/password provided, proxy accepts any request with Proxy-Authorization header.
-When valid auth is provided, forwards to the upstream proxy with hardcoded credentials.
+The proxy requires a Proxy-Authorization header and forwards it to upstream.
 """
 
 import sys
 import socket
 import threading
-import base64
-import ssl
-import select
 
-# Hardcoded upstream proxy (from environment)
+# Hardcoded upstream proxy host/port only (credentials are forwarded from client)
 UPSTREAM_PROXY_HOST = "21.0.0.169"
 UPSTREAM_PROXY_PORT = 15004
-UPSTREAM_PROXY_USERNAME = "container_container_015ZC47k9vRJeDBwggSQZYFi--claude_code_remote--snappy-twin-dual-st"
-UPSTREAM_PROXY_PASSWORD = "jwt_eyJ0eXAiOiJKV1QiLCJhbGciOiJFUzI1NiIsImtpZCI6Iks3dlRfYUVsdXIySGdsYVJ0QWJ0UThDWDU4dFFqODZIRjJlX1VsSzZkNEEifQ.eyJpc3MiOiJhbnRocm9waWMtZWdyZXNzLWNvbnRyb2wiLCJvcmdhbml6YXRpb25fdXVpZCI6IjAxNTgyYzM1LTk5MzAtNDE0ZS05M2I5LTBkZDg1MjY3NWI0ZCIsImlhdCI6MTc2ODg0MzU5MSwiZXhwIjoxNzY4ODU3OTkxLCJhbGxvd2VkX2hvc3RzIjoiKiIsImlzX2hpcGFhX3JlZ3VsYXRlZCI6ImZhbHNlIiwiaXNfYW50X2hpcGkiOiJmYWxzZSIsInVzZV9lZ3Jlc3NfZ2F0ZXdheSI6ImZhbHNlIiwic2Vzc2lvbl9pZCI6InNlc3Npb25fMDFWSkhYRDNkWlJNYVVTUWJuN2NEcWpkIiwiY29udGFpbmVyX2lkIjoiY29udGFpbmVyXzAxNVpDNDdrOXZSSmVEQndnZ1NRWllGaS0tY2xhdWRlX2NvZGVfcmVtb3RlLS1zbmFwcHktdHdpbi1kdWFsLXN0In0.QZh4M8Zuefm69jgXaUAhuOoZmBMYby_wFIfQ9otDlwH0L9tgzHZu9Kyv_n_5aJgSQ9NR25UAB5v7OImG23yGZA"
-
-# Expected credentials (set via command line)
-expected_username = None
-expected_password = None
-
-
-def get_upstream_proxy_auth():
-    """Get Base64 encoded credentials for upstream proxy."""
-    creds = f"{UPSTREAM_PROXY_USERNAME}:{UPSTREAM_PROXY_PASSWORD}"
-    return base64.b64encode(creds.encode()).decode()
-
-
-def validate_auth(auth_header):
-    """Validate Proxy-Authorization header against expected credentials."""
-    if not auth_header:
-        return False
-
-    if not auth_header.startswith("Basic "):
-        return False
-
-    try:
-        encoded = auth_header[6:]
-        decoded = base64.b64decode(encoded).decode()
-
-        if expected_username is None or expected_password is None:
-            # No specific credentials required - accept any
-            return True
-
-        expected = f"{expected_username}:{expected_password}"
-        return decoded == expected
-    except Exception as e:
-        print(f"Auth validation error: {e}")
-        return False
 
 
 def send_407(client_socket):
@@ -95,29 +55,32 @@ def relay_data(source, dest):
         pass
 
 
-def handle_connect(client_socket, host_port, headers):
+def handle_connect(client_socket, host_port, auth_header):
     """Handle CONNECT method by tunneling through upstream proxy."""
     print(f"  -> CONNECT to {host_port}")
 
     try:
         # Connect to upstream proxy
         upstream = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        upstream.settimeout(30)  # 30 second timeout
         upstream.connect((UPSTREAM_PROXY_HOST, UPSTREAM_PROXY_PORT))
+        print(f"  -> Connected to upstream")
 
-        # Send CONNECT to upstream with its auth
-        upstream_auth = get_upstream_proxy_auth()
+        # Send CONNECT to upstream, forwarding the client's auth
         connect_request = (
             f"CONNECT {host_port} HTTP/1.1\r\n"
             f"Host: {host_port}\r\n"
-            f"Proxy-Authorization: Basic {upstream_auth}\r\n"
+            f"Proxy-Authorization: {auth_header}\r\n"
             f"\r\n"
         ).encode()
         upstream.sendall(connect_request)
+        print(f"  -> Sent CONNECT request to upstream")
 
         # Read upstream response
         response = b""
         while b"\r\n\r\n" not in response:
             chunk = upstream.recv(4096)
+            print(f"  -> Received {len(chunk)} bytes from upstream")
             if not chunk:
                 break
             response += chunk
@@ -153,7 +116,7 @@ def handle_connect(client_socket, host_port, headers):
             pass
 
 
-def handle_http(client_socket, method, url, headers, body):
+def handle_http(client_socket, method, url, headers, body, auth_header):
     """Handle regular HTTP request by forwarding through upstream proxy."""
     print(f"  -> Forwarding {method} {url}")
 
@@ -162,13 +125,12 @@ def handle_http(client_socket, method, url, headers, body):
         upstream = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         upstream.connect((UPSTREAM_PROXY_HOST, UPSTREAM_PROXY_PORT))
 
-        # Build request with upstream auth
-        upstream_auth = get_upstream_proxy_auth()
+        # Build request, forwarding client's auth to upstream
         request = f"{method} {url} HTTP/1.1\r\n"
-        request += f"Proxy-Authorization: Basic {upstream_auth}\r\n"
+        request += f"Proxy-Authorization: {auth_header}\r\n"
 
         for header_name, header_value in headers.items():
-            # Skip client's proxy auth
+            # Skip client's proxy auth (we already added it)
             if header_name.lower() != "proxy-authorization":
                 request += f"{header_name}: {header_value}\r\n"
 
@@ -236,19 +198,19 @@ def handle_client(client_socket, client_addr):
                 if name.lower() == "proxy-authorization":
                     auth_header = value
 
-        # Validate authentication
-        if not validate_auth(auth_header):
-            print("  -> 407 Proxy Authentication Required")
+        # Check if auth header is present (required)
+        if not auth_header:
+            print("  -> 407 Proxy Authentication Required (no auth header)")
             send_407(client_socket)
             return
 
-        print("  -> Authentication successful")
+        print("  -> Auth header present, forwarding to upstream")
 
         # Handle request
         if method == "CONNECT":
-            handle_connect(client_socket, url, headers)
+            handle_connect(client_socket, url, auth_header)
         else:
-            handle_http(client_socket, method, url, headers, body)
+            handle_http(client_socket, method, url, headers, body, auth_header)
 
     except Exception as e:
         print(f"Error handling client: {e}")
@@ -260,8 +222,6 @@ def handle_client(client_socket, client_addr):
 
 
 def main():
-    global expected_username, expected_password
-
     port = 8888
 
     if len(sys.argv) >= 2:
@@ -269,13 +229,6 @@ def main():
             port = int(sys.argv[1])
         except ValueError:
             pass
-
-    if len(sys.argv) >= 4:
-        expected_username = sys.argv[2]
-        expected_password = sys.argv[3]
-        print(f"Authentication required: username={expected_username}")
-    else:
-        print("No credentials specified - will accept any Proxy-Authorization header")
 
     # Create server socket
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -285,6 +238,7 @@ def main():
 
     print(f"Test proxy listening on http://127.0.0.1:{port}/")
     print(f"Upstream proxy: {UPSTREAM_PROXY_HOST}:{UPSTREAM_PROXY_PORT}")
+    print("Returns 407 if no Proxy-Authorization header, otherwise forwards credentials to upstream")
     print("Press Ctrl+C to stop")
 
     try:
