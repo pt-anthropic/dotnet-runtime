@@ -8,15 +8,32 @@ Usage: python3 test_proxy.py [port]
 - port: Port to listen on (default: 8888)
 
 The proxy requires a Proxy-Authorization header and forwards it to upstream.
+Reads upstream proxy host/port from UPSTREAM_PROXY env var or HTTP_PROXY.
 """
 
 import sys
 import socket
 import threading
+import os
+import re
 
-# Hardcoded upstream proxy host/port only (credentials are forwarded from client)
-UPSTREAM_PROXY_HOST = "21.0.0.169"
-UPSTREAM_PROXY_PORT = 15004
+
+def get_upstream_proxy():
+    """Get upstream proxy host and port from environment variables."""
+    # Try UPSTREAM_PROXY first, then fall back to HTTP_PROXY/HTTPS_PROXY
+    proxy_url = os.environ.get("UPSTREAM_PROXY") or os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy") or ""
+
+    # Parse the proxy URL to extract host and port
+    # Format: http://[user:pass@]host:port
+    match = re.search(r'@?([^@/:]+):(\d+)/?$', proxy_url)
+    if match:
+        return match.group(1), int(match.group(2))
+
+    # Default fallback
+    return "21.0.0.251", 15004
+
+
+UPSTREAM_PROXY_HOST, UPSTREAM_PROXY_PORT = get_upstream_proxy()
 
 
 def send_407(client_socket):
