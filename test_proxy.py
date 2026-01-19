@@ -110,6 +110,10 @@ def handle_connect(client_socket, host_port, auth_header):
             # Send 200 to client
             send_200(client_socket)
 
+            # Clear timeouts for relay - use blocking sockets
+            upstream.settimeout(None)
+            client_socket.settimeout(None)
+
             # Relay traffic bidirectionally
             client_to_upstream = threading.Thread(target=relay_data, args=(client_socket, upstream))
             upstream_to_client = threading.Thread(target=relay_data, args=(upstream, client_socket))
